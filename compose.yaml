@@ -1,0 +1,43 @@
+name: nodeflow-dev
+
+# Development shells for four independent logical nodes.
+# The physical VM/LAN environment is configured separately.
+x-dev-node: &dev-node
+  image: rust:1.100.1-bookworm
+  init: true
+  working_dir: /workspace
+  command: ["sleep", "infinity"]
+  environment:
+    CARGO_TARGET_DIR: /var/lib/nodeflow/target
+
+services:
+  node-a:
+    <<: *dev-node
+    hostname: nf-a
+    volumes:
+      - .:/workspace:ro
+      - node-a-data:/var/lib/nodeflow
+  node-b:
+    <<: *dev-node
+    hostname: nf-b
+    volumes:
+      - .:/workspace:ro
+      - node-b-data:/var/lib/nodeflow
+  node-c:
+    <<: *dev-node
+    hostname: nf-c
+    volumes:
+      - .:/workspace:ro
+      - node-c-data:/var/lib/nodeflow
+  node-d:
+    <<: *dev-node
+    hostname: nf-d
+    volumes:
+      - .:/workspace:ro
+      - node-d-data:/var/lib/nodeflow
+
+volumes:
+  node-a-data:
+  node-b-data:
+  node-c-data:
+  node-d-data:

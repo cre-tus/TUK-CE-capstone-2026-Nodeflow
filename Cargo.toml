@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/common",
+    "crates/agent",
+    "crates/network",
+    "crates/relay",
+    "crates/controller",
+    "crates/scheduler",
+    "crates/sql-engine",
+    "crates/raft",
+    "crates/sql-router",
+    "crates/gateway",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
