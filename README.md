@@ -208,19 +208,24 @@ flowchart TB
 
 ### 브랜치 작업
 
+| 브랜치 | 담당 개발 영역 |
+| :--- | :--- |
+| `main` | 공통 통합 및 릴리스 |
+| `team/01-agent-network` | Agent · Network · Relay |
+| `team/02-controller-scheduler` | Controller · Scheduler · 장애 복구 |
+| `team/03-sql-raft` | 분산 SQL · Raft |
+| `team/04-gateway-platform` | SQL Router · Gateway · 관리자 앱 · 실증 웹 |
+
+처음에는 각자 담당 브랜치를 체크아웃합니다. 예를 들어 Agent 담당은 다음과 같이 시작합니다.
+
 ```bash
-git switch main
-git pull --ff-only
-git switch -c feat/agent-startup
+git fetch origin
+git switch --track origin/team/01-agent-network
 ```
 
-작업 목적에 맞는 브랜치에서 변경하고, `main`에 Pull Request를 생성합니다.
+이미 체크아웃한 브랜치가 있다면 `git switch team/01-agent-network`로 다시 선택합니다. 담당 브랜치에서 작업한 후 `main`에 Pull Request를 생성하고, 공통 변경 사항은 주기적으로 `git fetch origin`과 `git merge origin/main`으로 가져옵니다.
 
-| 브랜치 예시 | 용도 |
-| :--- | :--- |
-| `feat/agent-startup` | 기능 구현 |
-| `fix/sql-router-retry` | 버그 수정 |
-| `chore/dev-environment` | 개발 환경 및 설정 수정 |
+여러 기능을 동시에 개발해야 할 경우 `feat/agent-startup`과 같은 기능 브랜치를 추가로 사용할 수 있습니다.
 
 ### 자동 검사
 
