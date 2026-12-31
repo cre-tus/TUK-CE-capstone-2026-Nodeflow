@@ -1,0 +1,377 @@
+// NodeFlow 메시지 정의 (Controller 기준, 4월 데모 범위)
+// 규칙: 필드는 추가만 하고, 번호와 뜻은 바꾸지 않는다.
+// 단위: 메모리·디스크 MB, CPU 1000 = 코어 1개, 시각 UTC 밀리초, 기간 초.
+syntax = "proto3";
+package nodeflow.v1;
+
+// ───────── 공통 ─────────
+
+message Envelope {
+  uint32 protocol_version = 1;  // 지금은 1
+  string message_id = 2;        // 보낼 때마다 새 UUID
+  string reply_to = 3;          // 답장이면 원래 메시지의 message_id
+  int64 sent_at_ms = 4;         // 기록용. 시간 판정에는 쓰지 않는다
+
+  oneof body {
+    ErrorReply error = 10;
+
+    // Agent ↔ Controller
+    JoinRequest join_request = 20;
+    JoinReply join_reply = 21;
+    JoinDecision join_decision = 22;
+    PeerList peer_list = 23;
+    Heartbeat heartbeat = 24;
+    HeartbeatAck heartbeat_ack = 25;
+    StateSync state_sync = 26;
+    StateSyncReply state_sync_reply = 27;
+    Command command = 28;
+    CommandResult command_result = 29;
+    ShutdownNotice shutdown_notice = 30;
+    StopReport stop_report = 31;
+    Ack ack = 32;
+
+    // Controller ↔ Gateway, SQL Router
+    RouteUpdate route_update = 40;
+    RouteUpdateReply route_update_reply = 41;
+    RouteSyncRequest route_sync_request = 42;
+    RouterAddressRequest router_address_request = 43;
+    RouterAddressReply router_address_reply = 44;
+
+    // 분산 SQL ↔ Controller (윤진영 명세에 맞춰 추가로 정함)
+    ShardReport shard_report = 60;
+    CreateShardRequest create_shard_request = 61;
+    CreateShardReply create_shard_reply = 62;
+  }
+}
+
+message Ack {}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  UNSUPPORTED_VERSION = 1;
+  INVALID_MESSAGE = 2;
+  UNKNOWN_NODE = 3;       // 장부에 없거나 탈퇴한 노드
+  NOT_APPROVED = 4;       // 아직 승인 대기 중
+  NOT_READY = 5;          // Controller가 장부를 불러오는 중. 잠시 뒤 다시 시도
+  INTERNAL = 6;
+}
+
+message ErrorReply {
+  ErrorCode code = 1;
+  string message = 2;     // 사람이 읽는 설명
+}
+
+// 장부의 node.state와 같은 이름
+enum NodeState {
+  NODE_STATE_UNSPECIFIED = 0;
+  NODE_JOINING = 1;
+  NODE_ONLINE = 2;
+  NODE_SUSPECT = 3;
+  NODE_OFFLINE = 4;
+  NODE_DRAINING = 5;
+  NODE_LEFT = 6;
+}
+
+// 장부의 service.state와 같은 이름
+enum ServiceState {
+  SERVICE_STATE_UNSPECIFIED = 0;
+  SERVICE_PENDING = 1;
+  SERVICE_HEALTHY = 2;
+  SERVICE_DEGRADED = 3;
+  SERVICE_RECOVERING = 4;
+  SERVICE_RESOURCE_LIMITED = 5;
+  SERVICE_UNAVAILABLE = 6;
+}
+
+// 장부의 container.state와 같은 이름
+enum ContainerState {
+  CONTAINER_STATE_UNSPECIFIED = 0;
+  CONTAINER_CREATING = 1;  // Docker created
+  CONTAINER_RUNNING = 2;   // Docker running
+  CONTAINER_EXITED = 3;    // Docker exited
+  CONTAINER_ERROR = 4;     // 나머지
+}
+
+// 장부의 node.guard_level과 같은 이름
+enum GuardLevel {
+  GUARD_LEVEL_UNSPECIFIED = 0;  // 아직 재지 못함
+  GUARD_NORMAL = 1;
+  GUARD_WARN = 2;
+  GUARD_BLOCK_NEW = 3;
+  GUARD_RELOCATE = 4;
+}
+
+message NodeCapacity {
+  uint32 cpu_cores = 1;
+  uint64 mem_total_mb = 2;
+  uint64 disk_total_mb = 3;     // Docker가 데이터를 저장하는 디스크
+}
+
+// nodeflow.container_id 라벨이 있는 컨테이너만 싣는다
+message ContainerStatus {
+  string container_id = 1;      // Controller가 만든 값
+  string docker_id = 2;
+  ContainerState state = 3;
+  optional int32 exit_code = 4; // Exited일 때만
+}
+
+// ───────── Agent ↔ Controller ─────────
+
+message JoinRequest {
+  string token = 1;             // 초대 코드 원문
+  string node_id = 2;           // Agent가 처음 실행할 때 만든 값
+  string name = 3;
+  string public_key = 4;
+  string agent_version = 5;
+  NodeCapacity capacity = 6;
+}
+
+message JoinReply {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    PENDING_APPROVAL = 1;       // Joining으로 등록됨
+    ALREADY_APPROVED = 2;       // 이미 승인된 노드. 바로 StateSync를 보낸다
+    TOKEN_INVALID = 3;
+    TOKEN_EXPIRED = 4;
+    TOKEN_USED_UP = 5;
+    REJECTED = 6;               // 이 코드로 낸 요청을 관리자가 거부함(장부의 event 기록으로 확인)
+  }
+  Result result = 1;
+  string cluster_id = 2;
+  string controller_public_key = 3;
+  string reason = 4;            // REJECTED일 때 거부 사유
+}
+
+message JoinDecision {
+  bool approved = 1;
+  string reason = 2;            // 거부일 때만
+}
+
+message PeerList {
+  message Peer {
+    string node_id = 1;
+    string public_key = 2;
+  }
+  repeated Peer peers = 1;      // 승인된 노드 전체 (Left 제외)
+}
+
+message Heartbeat {
+  string node_id = 1;
+  uint64 seq = 2;               // 보낼 때마다 +1. Agent가 켜질 때 1부터
+  double cpu_used_pct = 3;      // 0~100
+  uint64 mem_free_mb = 4;       // available 값
+  uint64 disk_free_mb = 5;
+  bool docker_up = 6;
+  GuardLevel guard_level = 7;
+  repeated ContainerStatus containers = 8;  // docker_up = false면 비운다
+}
+
+message HeartbeatAck {
+  uint64 seq = 1;               // 받은 하트비트의 seq
+  NodeState node_state = 2;     // Controller가 판정한 상태
+  bool sync_required = 3;       // true면 StateSync를 보낸다
+}
+
+message StateSync {
+  string node_id = 1;
+  string agent_version = 2;
+  NodeCapacity capacity = 3;
+  bool docker_up = 4;
+  repeated ContainerStatus containers = 5;
+  GuardLevel guard_level = 6;
+}
+
+message StateSyncReply {
+  NodeState node_state = 1;     // 정리할 것이 남았으면 OFFLINE
+}
+
+message Command {
+  string command_id = 1;
+  uint32 timeout_sec = 2;       // 이 시간 안에 끝내지 못하면 TIMEOUT
+  oneof action {
+    PullImage pull = 10;
+    CreateContainer create = 11;
+    StartContainer start = 12;
+    StopContainer stop = 13;
+    RestartContainer restart = 14;
+    RemoveContainer remove = 15;
+  }
+}
+
+message PullImage {
+  string image = 1;             // name:tag
+}
+
+message PortBinding {
+  uint32 host_port = 1;         // Controller가 고른 값
+  uint32 container_port = 2;
+}
+
+message CreateContainer {
+  string container_id = 1;      // 라벨 nodeflow.container_id에 넣는다
+  string image = 2;
+  map<string, string> env = 3;
+  repeated PortBinding ports = 4;
+  uint32 cpu_millicores = 5;    // 필요량. Agent의 마지막 검사에 쓴다
+  uint64 mem_mb = 6;
+  uint64 disk_mb = 7;
+  bool single_instance = 8;     // 라벨 nodeflow.single_instance에 넣는다
+}
+
+message StartContainer { string container_id = 1; }
+
+message StopContainer {
+  string container_id = 1;
+  uint32 grace_sec = 2;         // 이 시간이 지나면 강제 종료
+}
+
+message RestartContainer {
+  string container_id = 1;
+  uint32 grace_sec = 2;
+}
+
+message RemoveContainer { string container_id = 1; }  // 실행 중이면 거절
+
+message CommandResult {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    DONE = 1;
+    FAILED = 2;                 // 실행했지만 실패
+    REJECTED = 3;               // 검사에서 거절. 실행하지 않음
+  }
+  enum Reason {
+    REASON_UNSPECIFIED = 0;     // DONE일 때
+    GUARD_BLOCKED = 1;          // 보호 단계가 BlockNew, Relocate
+    OVER_LIMIT = 2;             // CPU·메모리가 제공 한도를 넘음
+    UNAUTHORIZED = 3;           // Controller가 보낸 명령이 아님
+    IMAGE_NOT_FOUND = 4;
+    REGISTRY_UNREACHABLE = 5;
+    DISK_FULL = 6;
+    PORT_IN_USE = 7;
+    INVALID_SPEC = 8;
+    CONTAINER_NOT_FOUND = 9;
+    CONTAINER_RUNNING = 10;     // 실행 중이라 지울 수 없음
+    ENGINE_DOWN = 11;           // Docker가 꺼져 있음
+    TIMEOUT = 12;
+    DOCKER_ERROR = 13;          // 그 밖의 Docker 오류
+    INSUFFICIENT_DISK = 14;
+  }
+  string command_id = 1;
+  Status status = 2;
+  Reason reason = 3;
+  string detail = 4;            // 원래 오류 문장
+  string docker_id = 5;         // create가 성공했을 때만
+  bool duplicate = 6;           // 이미 처리한 명령이라 처음 결과를 다시 보냄
+}
+
+message ShutdownNotice {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    USER_STOP = 1;
+    SLEEP = 2;
+  }
+  string node_id = 1;
+  Reason reason = 2;
+}
+
+message StopReport {
+  string node_id = 1;
+  repeated string stopped_container_ids = 2;  // 정지를 확인한 것만
+}
+
+// ───────── Controller ↔ Gateway, SQL Router ─────────
+
+message RouteTarget {
+  string container_id = 1;
+  string node_id = 2;
+  uint32 host_port = 3;
+}
+
+message RouteUpdate {
+  string service_id = 1;
+  string service_name = 2;
+  uint64 route_version = 3;
+  ServiceState service_state = 4;
+  repeated RouteTarget targets = 5;  // 정상 주소 전체. 조건은 API 명세 4.1. 비면 service_state에 맞는 안내(복구 중, 이용 불가)
+}
+
+message RouteUpdateReply {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    APPLIED = 1;                // 같은 번호가 다시 와도 APPLIED
+    STALE = 2;                  // 더 새 번호를 이미 적용함
+    TARGET_UNHEALTHY = 3;       // 새 주소가 응답하지 않아 기존 경로를 유지함
+    FAILED = 4;
+  }
+  string service_id = 1;
+  Result result = 2;
+  uint64 current_version = 3;   // Gateway가 지금 쓰는 번호
+  string detail = 4;
+}
+
+message RouteSyncRequest {}     // Gateway가 켜지거나 다시 연결됐을 때
+
+message RouterAddressRequest {
+  string cluster_id = 1;
+  string node_id = 2;           // 백엔드를 띄울 노드
+}
+
+message RouterAddressReply {
+  string host = 1;              // 컨테이너 안에서 접속할 주소
+  uint32 port = 2;
+}
+
+// ───────── 분산 SQL ↔ Controller ─────────
+// 리더가 바뀐 것은 분산 SQL이 SQL Router에 직접 알린다(윤진영 SF-28).
+
+// 윤진영 SF-53 classify_shard_recovery_state의 다섯 상태
+enum ShardState {
+  SHARD_STATE_UNSPECIFIED = 0;
+  SHARD_HEALTHY = 1;            // 정상
+  SHARD_DEGRADED = 2;           // 저하. 예: 복제본 2/3
+  SHARD_RECOVERING = 3;         // 복구 중
+  SHARD_RESOURCE_LIMITED = 4;   // 자원 부족
+  SHARD_UNAVAILABLE = 5;        // 이용 불가. 예: 과반수 상실
+}
+
+enum ReplicaRole {
+  REPLICA_ROLE_UNSPECIFIED = 0;
+  REPLICA_VOTER = 1;            // 투표하는 복제본. 리더도 여기에 든다
+  REPLICA_LEARNER = 2;          // 동기화 중. 정족수에 넣지 않는다
+}
+
+message ShardReport {
+  message Replica {
+    string node_id = 1;
+    ReplicaRole role = 2;
+  }
+  message Shard {
+    string shard_id = 1;
+    uint64 term = 2;
+    uint64 revision = 3;               // 샤드 정보가 바뀔 때마다 커진다. 윤진영 SF-13의 버전을 쓴다
+    string leader_node_id = 4;         // 선출 중이면 빈 값
+    repeated Replica replicas = 5;     // 리더와 꺼진 노드의 복제본도 포함
+    ShardState state = 6;
+    string state_reason = 7;
+  }
+  bool full = 1;                       // true = 30초마다 보내는 전체 목록
+  repeated Shard shards = 2;
+}
+
+// 샤드를 처음 만들 때 Controller가 고른 노드를 넘긴다(SF-02-37 → 윤진영 SF-12)
+message CreateShardRequest {
+  string shard_id = 1;
+  repeated string node_ids = 2;        // 서로 다른 노드 3대
+}
+
+message CreateShardReply {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    CREATED = 1;
+    ALREADY_EXISTS = 2;                // 이미 만든 샤드. 다시 만들지 않는다
+    REJECTED = 3;                      // 저장 공간 부족 등. 이유는 detail
+  }
+  string shard_id = 1;
+  Result result = 2;
+  string detail = 3;
+}
